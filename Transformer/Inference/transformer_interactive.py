@@ -13,8 +13,13 @@ from common import fbx_tools as fbx
 from common import mocap_tools as mocap
 from common.rotation_utils_numpy import RotationUtilsNumpy as rot_np
 
-device = 'cuda' if torch.cuda.is_available() else 'cpu'
-print('Using {} device'.format(device))
+if torch.cuda.is_available():
+    device = torch.device("cuda")
+elif torch.backends.mps.is_available():
+    device = torch.device("mps")
+else:
+    device = torch.device("cpu")
+print(f"Using {device} device")
 
 # -------------------------------------------------------------------------------------------------
 # Settings (must match the training script)
