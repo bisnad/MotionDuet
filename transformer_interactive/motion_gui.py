@@ -31,8 +31,8 @@ class PoseCanvasUpdater(QtCore.QObject):
 
 class CustomGLViewWidget(gl.GLViewWidget):
     def __init__(self, *args, **kwargs):
+        kwargs['rotationMethod'] = 'quaternion'
         super().__init__(*args, **kwargs)
-        self.opts['rotationMethod'] = 'quaternion'
 
     def mouseMoveEvent(self, ev):
         lpos = ev.position() if hasattr(ev, 'position') else ev.localPos()
@@ -61,6 +61,10 @@ class MotionGui(QtWidgets.QWidget):
         self.synthesis = config["synthesis"]
         self.sender = config["sender"]
         self.mocap_fps = config.get("mocap_fps", 50)
+        
+        self.synth_pose_wpos = None
+        self.synth_pose_wrot = None
+        self.synth_pose_lrot = None
         
         # Build edge list manually from the skeleton in synthesis
         self.edges = []
@@ -108,50 +112,80 @@ class MotionGui(QtWidgets.QWidget):
         self.q_button_grid.addWidget(self.q_record_button)
         self.q_button_grid.addWidget(self.q_exit_button)
 
-        # OSC IP and Port Layout
-        self.q_osc_layout = QtWidgets.QFormLayout()
+        # Controls (OSC + MDN sampling parameters)
+        self.q_controls_layout = QtWidgets.QFormLayout()
+        expanding_policy = QtWidgets.QSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         
         self.q_osc_ip = QtWidgets.QLineEdit(config.get("osc_ip", "127.0.0.1"))
+        self.q_osc_ip.setSizePolicy(expanding_policy)
         self.q_osc_ip.textChanged.connect(self.change_osc_ip)
-        self.q_osc_layout.addRow("OSC IP:", self.q_osc_ip)
+        self.q_controls_layout.addRow("OSC Send IP:", self.q_osc_ip)
         
         self.q_osc_port = QtWidgets.QSpinBox()
         self.q_osc_port.setRange(1024, 65535)
         self.q_osc_port.setValue(config.get("osc_port", 9005))
+        self.q_osc_port.setSizePolicy(expanding_policy)
         self.q_osc_port.valueChanged.connect(self.change_osc_port)
-        self.q_osc_layout.addRow("OSC Port:", self.q_osc_port)
+        self.q_controls_layout.addRow("OSC Send Port:", self.q_osc_port)
 
-        # Wrap OSC layout in a container so it aligns to the top right without stretching
-        osc_container = QtWidgets.QWidget()
-        osc_vbox = QtWidgets.QVBoxLayout()
-        osc_vbox.addLayout(self.q_osc_layout)
-        osc_vbox.addStretch()  
-        osc_container.setLayout(osc_vbox)
-        osc_container.setMinimumWidth(200)
+        self.q_pi_temp = QtWidgets.QDoubleSpinBox()
+        self.q_pi_temp.setRange(0.1, 2.5)
+        self.q_pi_temp.setSingleStep(0.1)
+        self.q_pi_temp.setValue(float(self.synthesis.pi_temperature))
+        self.q_pi_temp.setSizePolicy(expanding_policy)
+        self.q_pi_temp.valueChanged.connect(self.change_pi_temp)
+        self.q_controls_layout.addRow("MDN PI Temp:", self.q_pi_temp)
 
-        # Canvas Grid: [Pose Canvas | OSC Container]
-        self.canvas_grid = QtWidgets.QGridLayout()
-        self.canvas_grid.addWidget(self.pose_canvas, 0, 0)
-        self.canvas_grid.addWidget(osc_container, 0, 1)
-        
-        self.canvas_grid.setColumnStretch(0, 1) 
-        self.canvas_grid.setColumnStretch(1, 0) 
+        self.q_gauss_temp = QtWidgets.QDoubleSpinBox()
+        self.q_gauss_temp.setRange(0.0, 2.0)
+        self.q_gauss_temp.setSingleStep(0.1)
+        self.q_gauss_temp.setValue(float(self.synthesis.gaussian_temperature))
+        self.q_gauss_temp.setSizePolicy(expanding_policy)
+        self.q_gauss_temp.valueChanged.connect(self.change_gauss_temp)
+        self.q_controls_layout.addRow("MDN Gauss Temp:", self.q_gauss_temp)
+
+        self.q_top_p = QtWidgets.QDoubleSpinBox()
+        self.q_top_p.setRange(0.5, 1.0)      # 1.0 disables top-p filtering
+        self.q_top_p.setSingleStep(0.05)
+        self.q_top_p.setValue(float(self.synthesis.top_p))
+        self.q_top_p.setSizePolicy(expanding_policy)
+        self.q_top_p.valueChanged.connect(self.change_top_p)
+        self.q_controls_layout.addRow("MDN TopP:", self.q_top_p)
+
+        scroll_widget = QtWidgets.QWidget()
+        scroll_widget.setLayout(self.q_controls_layout)
+        scroll_area = QtWidgets.QScrollArea()
+        scroll_area.setWidget(scroll_widget)
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setMinimumWidth(260)
 
         self.q_grid = QtWidgets.QGridLayout()
-        self.q_grid.addLayout(self.canvas_grid, 0, 0)
+        self.q_grid.addWidget(self.pose_canvas, 0, 0)
+        self.q_grid.addWidget(scroll_area, 0, 1, 2, 1)
         self.q_grid.addLayout(self.q_button_grid, 1, 0)
         
         self.q_grid.setRowStretch(0, 1)
         self.q_grid.setRowStretch(1, 0)
+        self.q_grid.setColumnStretch(0, 1)
+        self.q_grid.setColumnStretch(1, 0)
         
         self.setLayout(self.q_grid)
-        self.setGeometry(50, 50, 512 + 200, 612)
+        self.setGeometry(50, 50, 512 + 300, 612)
         self.setWindowTitle("Motion Duet")
 
         self.poseCanvasUpdater = PoseCanvasUpdater()
         self.poseCanvasUpdater.request_canvas_update.connect(self.update_pose_plot)
         
-    # --- Feature Addition Methods ---
+    # --- Parameter handlers ---
+    def change_pi_temp(self, val):
+        self.synthesis.pi_temperature = float(val)
+
+    def change_gauss_temp(self, val):
+        self.synthesis.gaussian_temperature = float(val)
+
+    def change_top_p(self, val):
+        self.synthesis.top_p = float(val)
+
     def change_osc_ip(self, text):
         self.sender.config["ip"] = text
         if hasattr(self.sender, 'client'):
@@ -185,48 +219,41 @@ class MotionGui(QtWidgets.QWidget):
         if len(self.record_buffer_rot) == 0:
             print("No frames were recorded.")
             return
-            
+
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"recorded_duet_motion_{timestamp}.fbx"
-        
-        rot_local_quat = np.array(self.record_buffer_rot)
-        rot_local_euler = np.zeros((*rot_local_quat.shape[:-1], 3))
-        
-        try:
-            from common.mocap_tools import Mocap_Tools
-            mocap_t = Mocap_Tools()
-            if hasattr(mocap_t, 'quat_to_euler'):
-                rot_local_euler = mocap_t.quat_to_euler(rot_local_quat, [0,1,2])
-            else:
-                from scipy.spatial.transform import Rotation
-                flat_quats = rot_local_quat.reshape(-1, 4)
-                flat_eulers = Rotation.from_quat(flat_quats).as_euler('xyz', degrees=True)
-                rot_local_euler = flat_eulers.reshape((*rot_local_quat.shape[:-1], 3))
-        except Exception as e:
-            print(f"Warning: Could not properly convert quaternions to euler angles. ({e})")
-            
-        from common.fbx_tools import FBX_Mocap_Data, FBX_Tools
-        
-        fbx_data = FBX_Mocap_Data()
-        skel = getattr(self.synthesis, 'skeleton', {})
-        
-        fbx_data.skeleton_joints = skel.get("joints", [])
-        fbx_data.skeleton_children = skel.get("children", [])
-        fbx_data.skeleton_parents = skel.get("parents", [])
-        fbx_data.skeleton_joint_offsets = skel.get("offsets", [])
-        fbx_data.skeleton_root_node = None 
-        fbx_data.skeleton_nodes = []
-        
-        fbx_data.motion_rot_sequence = [0, 1, 2] 
-        fbx_data.motion_frame_rate = float(self.mocap_fps)
-        fbx_data.motion_frame_count = len(self.record_buffer_pos)
-        fbx_data.motion_pos_local = np.array(self.record_buffer_pos)
-        fbx_data.motion_rot_local_euler = rot_local_euler
-        fbx_data.system_unit = "cm" 
 
-        exporter = fbx.FBX_Tools()
+        from common.mocap_tools import Mocap_Tools
+        from common.fbx_tools import FBX_Tools
+
+        mocap_t = Mocap_Tools()
+        fbx_t = FBX_Tools()
+
+        rot_seq = getattr(self.synthesis, "rot_sequence", [0, 1, 2])
+        skeleton = getattr(self.synthesis, "skeleton", None)
+        if skeleton is None:
+            print("Error: synthesis has no skeleton, cannot save recording.")
+            return
+
+        rot_local_quat = np.array(self.record_buffer_rot)   # (frames, J, 4)
+        pos_local = np.array(self.record_buffer_pos)        # (frames, J, 3)
+
         try:
-            exporter.write([fbx_data], filename)
+            rot_local_euler = mocap_t.quat_to_euler(rot_local_quat, rot_seq)
+
+            dataset = {
+                "frame_rate": float(self.mocap_fps),
+                "rot_sequence": rot_seq,
+                "skeleton": skeleton,
+                "motion": {
+                    "pos_local": pos_local,
+                    "rot_local": rot_local_quat,
+                    "rot_local_euler": rot_local_euler
+                }
+            }
+
+            fbx_data = mocap_t.mocap_to_fbx([dataset])
+            fbx_t.write(fbx_data, filename)
             print(f"Successfully saved recording to: {filename}")
         except Exception as e:
             print(f"Error saving FBX file: {e}")
@@ -262,7 +289,6 @@ class MotionGui(QtWidgets.QWidget):
         self.synthesis.update()       
         self.synth_pose_wpos = getattr(self.synthesis, 'synth_pose_wpos', None)
         self.synth_pose_wrot = getattr(self.synthesis, 'synth_pose_wrot', None)
-        # Attempt to retrieve local rotations if they exist for exporting
         self.synth_pose_lrot = getattr(self.synthesis, 'synth_pose_lrot', None)
         
     def update_osc(self):
@@ -285,25 +311,16 @@ class MotionGui(QtWidgets.QWidget):
         self.sender.send("/mocap/0/joint/rot_world", self.synth_pose_wrot_rh)
 
         # Buffer frames when recording
-        if hasattr(self, 'is_recording') and self.is_recording:
-            # We reconstruct pos_local. The root gets absolute position, children get zero vectors
-            pos_local = np.zeros_like(self.synth_pose_wpos)
-            pos_local[0] = self.synth_pose_wpos[0] 
-            
-            self.record_buffer_pos.append(pos_local)
-            
-            # Use local rotation if exposed by synthesis module, else fallback to world rot safely
-            if self.synth_pose_lrot is not None:
-                self.record_buffer_rot.append(np.copy(self.synth_pose_lrot))
-            else:
-                self.record_buffer_rot.append(np.copy(self.synth_pose_wrot))
+        if self.is_recording:
+            if self.synthesis.synth_pose_lpos is not None and self.synthesis.synth_pose_lrot is not None:
+                self.record_buffer_pos.append(np.copy(self.synthesis.synth_pose_lpos))
+                self.record_buffer_rot.append(np.copy(self.synthesis.synth_pose_lrot))
 
     def update_pose_plot(self):
         if self.synth_pose_wpos is None:
             return
 
         pose = self.synth_pose_wpos
-        points_data = pose
         lines_data = pose[np.array(self.edges).flatten()]
         
         self.pose_canvas_lines.setData(pos=lines_data, mode="lines", color=(1.0, 1.0, 1.0, 0.5), width=self.view_line_width)
